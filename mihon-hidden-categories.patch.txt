@@ -1,0 +1,308 @@
+diff --git a/app/src/main/java/eu/kanade/presentation/category/CategoryScreen.kt b/app/src/main/java/eu/kanade/presentation/category/CategoryScreen.kt
+index e26a6bf..d8414cd 100644
+--- a/app/src/main/java/eu/kanade/presentation/category/CategoryScreen.kt
++++ b/app/src/main/java/eu/kanade/presentation/category/CategoryScreen.kt
+@@ -36,6 +36,7 @@ fun CategoryScreen(
+     onClickRename: (Category) -> Unit,
+     onClickDelete: (Category) -> Unit,
+     onChangeOrder: (Category, Int) -> Unit,
++    onToggleHidden: (Category) -> Unit,
+     navigateUp: () -> Unit,
+ ) {
+     val lazyListState = rememberLazyListState()
+@@ -69,6 +70,8 @@ fun CategoryScreen(
+             onClickRename = onClickRename,
+             onClickDelete = onClickDelete,
+             onChangeOrder = onChangeOrder,
++            hiddenIds = state.hiddenIds,
++            onToggleHidden = onToggleHidden,
+         )
+     }
+ }
+@@ -81,6 +84,8 @@ private fun CategoryContent(
+     onClickRename: (Category) -> Unit,
+     onClickDelete: (Category) -> Unit,
+     onChangeOrder: (Category, Int) -> Unit,
++    hiddenIds: Set<String>,
++    onToggleHidden: (Category) -> Unit,
+ ) {
+     val categoriesState = remember { categories.toMutableStateList() }
+     val reorderableState = rememberReorderableLazyListState(lazyListState, paddingValues) { from, to ->
+@@ -112,6 +117,8 @@ private fun CategoryContent(
+                 CategoryListItem(
+                     modifier = Modifier.animateItem(),
+                     category = category,
++                    hidden = category.id.toString() in hiddenIds,
++                    onToggleHidden = { onToggleHidden(category) },
+                     onRename = { onClickRename(category) },
+                     onDelete = { onClickDelete(category) },
+                 )
+diff --git a/app/src/main/java/eu/kanade/presentation/category/components/CategoryListItem.kt b/app/src/main/java/eu/kanade/presentation/category/components/CategoryListItem.kt
+index 3ec96d2..2912ba8 100644
+--- a/app/src/main/java/eu/kanade/presentation/category/components/CategoryListItem.kt
++++ b/app/src/main/java/eu/kanade/presentation/category/components/CategoryListItem.kt
+@@ -1,5 +1,7 @@
+ package eu.kanade.presentation.category.components
+ 
++import mihon.icons.materialsymbols.roundedfilled.Visibility
++import mihon.icons.materialsymbols.roundedfilled.VisibilityOff
+ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.fillMaxWidth
+@@ -25,6 +27,8 @@ import tachiyomi.presentation.core.i18n.stringResource
+ @Composable
+ fun ReorderableCollectionItemScope.CategoryListItem(
+     category: Category,
++    hidden: Boolean,
++    onToggleHidden: () -> Unit,
+     onRename: () -> Unit,
+     onDelete: () -> Unit,
+     modifier: Modifier = Modifier,
+@@ -52,6 +56,16 @@ fun ReorderableCollectionItemScope.CategoryListItem(
+                 text = category.name,
+                 modifier = Modifier.weight(1f),
+             )
++            IconButton(onClick = onToggleHidden) {
++                Icon(
++                    imageVector = if (hidden) {
++                        MaterialSymbols.RoundedFilled.VisibilityOff
++                    } else {
++                        MaterialSymbols.RoundedFilled.Visibility
++                    },
++                    contentDescription = if (hidden) "Show category" else "Hide category",
++                )
++            }
+             IconButton(onClick = onRename) {
+                 Icon(
+                     imageVector = MaterialSymbols.Rounded.Edit,
+diff --git a/app/src/main/java/eu/kanade/tachiyomi/ui/category/CategoryScreen.kt b/app/src/main/java/eu/kanade/tachiyomi/ui/category/CategoryScreen.kt
+index 27b19fb..e20ead2 100644
+--- a/app/src/main/java/eu/kanade/tachiyomi/ui/category/CategoryScreen.kt
++++ b/app/src/main/java/eu/kanade/tachiyomi/ui/category/CategoryScreen.kt
+@@ -41,6 +41,7 @@ class CategoryScreen : Screen() {
+             onClickRename = { viewModel.showDialog(CategoryDialog.Rename(it)) },
+             onClickDelete = { viewModel.showDialog(CategoryDialog.Delete(it)) },
+             onChangeOrder = viewModel::changeOrder,
++            onToggleHidden = viewModel::toggleHidden,
+             navigateUp = navigator::pop,
+         )
+ 
+diff --git a/app/src/main/java/eu/kanade/tachiyomi/ui/category/CategoryViewModel.kt b/app/src/main/java/eu/kanade/tachiyomi/ui/category/CategoryViewModel.kt
+index 823c53d..a8c5bb1 100644
+--- a/app/src/main/java/eu/kanade/tachiyomi/ui/category/CategoryViewModel.kt
++++ b/app/src/main/java/eu/kanade/tachiyomi/ui/category/CategoryViewModel.kt
+@@ -1,5 +1,6 @@
+ package eu.kanade.tachiyomi.ui.category
+ 
++import tachiyomi.domain.library.service.LibraryPreferences
+ import androidx.compose.runtime.Immutable
+ import androidx.lifecycle.ViewModel
+ import androidx.lifecycle.viewModelScope
+@@ -41,6 +42,7 @@ class CategoryViewModel(
+     private val deleteCategory: DeleteCategory,
+     private val reorderCategory: ReorderCategory,
+     private val renameCategory: RenameCategory,
++    private val libraryPreferences: LibraryPreferences,
+ ) : ViewModel() {
+ 
+     private val _events: Channel<CategoryEvent> = Channel()
+@@ -51,10 +53,12 @@ class CategoryViewModel(
+     val state: StateFlow<CategoryScreenState> = combine(
+         getCategories.subscribe(),
+         dialog,
+-    ) { categories, dialog ->
++        libraryPreferences.hiddenCategories.changes(),
++    ) { categories, dialog, hidden ->
+         CategoryScreenState.Success(
+             categories = categories.filterNot(Category::isSystemCategory),
+             dialog = dialog,
++            hiddenIds = hidden,
+         )
+     }
+         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), CategoryScreenState.Loading)
+@@ -96,6 +100,12 @@ class CategoryViewModel(
+         }
+     }
+ 
++    fun toggleHidden(category: Category) {
++        val pref = libraryPreferences.hiddenCategories
++        val id = category.id.toString()
++        pref.set(if (id in pref.get()) pref.get() - id else pref.get() + id)
++    }
++
+     fun showDialog(dialog: CategoryDialog) {
+         this.dialog.update { dialog }
+     }
+@@ -125,6 +135,7 @@ sealed interface CategoryScreenState {
+     data class Success(
+         val categories: List<Category>,
+         val dialog: CategoryDialog? = null,
++        val hiddenIds: Set<String> = emptySet(),
+     ) : CategoryScreenState {
+ 
+         val isEmpty: Boolean
+diff --git a/app/src/main/java/eu/kanade/tachiyomi/ui/history/HistoryViewModel.kt b/app/src/main/java/eu/kanade/tachiyomi/ui/history/HistoryViewModel.kt
+index 5c0e0c9..df2c382 100644
+--- a/app/src/main/java/eu/kanade/tachiyomi/ui/history/HistoryViewModel.kt
++++ b/app/src/main/java/eu/kanade/tachiyomi/ui/history/HistoryViewModel.kt
+@@ -1,5 +1,7 @@
+ package eu.kanade.tachiyomi.ui.history
+ 
++import eu.kanade.domain.base.BasePreferences
++import tachiyomi.domain.category.interactor.GetHiddenMangaIds
+ import androidx.compose.material3.SnackbarHostState
+ import androidx.compose.runtime.Immutable
+ import androidx.lifecycle.ViewModel
+@@ -62,7 +64,9 @@ class HistoryViewModel(
+     private val addTracks: AddTracks,
+     private val getCategories: GetCategories,
+     private val getDuplicateLibraryManga: GetDuplicateLibraryManga,
++    private val getHiddenMangaIds: GetHiddenMangaIds,
+     private val getHistory: GetHistory,
++    private val basePreferences: BasePreferences,
+     private val getManga: GetManga,
+     private val getNextChapters: GetNextChapters,
+     private val libraryPreferences: LibraryPreferences,
+@@ -83,10 +87,16 @@ class HistoryViewModel(
+ 
+     private val dialog = MutableStateFlow<Dialog?>(null)
+ 
++    private val hiddenMangaIds = combine(
++        getHiddenMangaIds.subscribe(),
++        basePreferences.incognitoMode.changes(),
++    ) { ids, incognito -> if (incognito) emptySet() else ids }
++
+     private val history = searchQuery
+         .flatMapLatest { query ->
+             getHistory.subscribe(query ?: "")
+                 .distinctUntilChanged()
++                .combine(hiddenMangaIds) { list, hidden -> list.filterNot { it.mangaId in hidden } }
+                 .catch { error ->
+                     logcat(LogPriority.ERROR, error)
+                     _events.send(Event.InternalError)
+diff --git a/app/src/main/java/eu/kanade/tachiyomi/ui/library/LibraryViewModel.kt b/app/src/main/java/eu/kanade/tachiyomi/ui/library/LibraryViewModel.kt
+index f0d30fe..edbd703 100644
+--- a/app/src/main/java/eu/kanade/tachiyomi/ui/library/LibraryViewModel.kt
++++ b/app/src/main/java/eu/kanade/tachiyomi/ui/library/LibraryViewModel.kt
+@@ -147,11 +147,21 @@ class LibraryViewModel(
+     // first query result
+     private val library = combine(
+         searchQuery.debounce(0.25.seconds),
+-        getCategories.subscribe(),
++        combine(
++            getCategories.subscribe(),
++            libraryPreferences.hiddenCategories.changes(),
++            preferences.incognitoMode.changes(),
++        ) { categories, hidden, incognito ->
++            categories to if (incognito) emptySet() else hidden
++        },
+         getFavoritesFlow(),
+         combine(tracks, getTrackingFiltersFlow(), ::Pair),
+         getLibraryItemPreferencesFlow(),
+-    ) { searchQuery, categories, favorites, (tracksMap, trackingFilters), itemPreferences ->
++    ) { searchQuery, (allCategories, hidden), allFavorites, (tracksMap, trackingFilters), itemPreferences ->
++        val categories = allCategories.filterNot { it.id.toString() in hidden }
++        val favorites = allFavorites.filterNot { item ->
++            item.libraryManga.categories.any { it.toString() in hidden }
++        }
+         val showSystemCategory = favorites.any { it.libraryManga.categories.contains(0) }
+         val filteredFavorites = favorites
+             .applyFilters(tracksMap, trackingFilters, itemPreferences)
+diff --git a/app/src/main/java/eu/kanade/tachiyomi/ui/updates/UpdatesViewModel.kt b/app/src/main/java/eu/kanade/tachiyomi/ui/updates/UpdatesViewModel.kt
+index 0b6bd69..02ce36d 100644
+--- a/app/src/main/java/eu/kanade/tachiyomi/ui/updates/UpdatesViewModel.kt
++++ b/app/src/main/java/eu/kanade/tachiyomi/ui/updates/UpdatesViewModel.kt
+@@ -1,5 +1,7 @@
+ package eu.kanade.tachiyomi.ui.updates
+ 
++import eu.kanade.domain.base.BasePreferences
++import tachiyomi.domain.category.interactor.GetHiddenMangaIds
+ import android.content.Context
+ import androidx.compose.material3.SnackbarHostState
+ import androidx.compose.runtime.Immutable
+@@ -77,6 +79,8 @@ class UpdatesViewModel(
+     private val updateChapter: UpdateChapter,
+     private val setReadStatus: SetReadStatus,
+     private val getUpdates: GetUpdates,
++    private val getHiddenMangaIds: GetHiddenMangaIds,
++    private val basePreferences: BasePreferences,
+     private val getManga: GetManga,
+     private val getChapter: GetChapter,
+     private val libraryPreferences: LibraryPreferences,
+@@ -189,8 +193,16 @@ class UpdatesViewModel(
+         .flowOn(Dispatchers.Default)
+         .stateIn(viewModelScope + subscriberGate, SharingStarted.Eagerly, null)
+ 
+-    val state: StateFlow<State> = combine(
++    private val visibleUpdateItems = combine(
+         updateItems,
++        getHiddenMangaIds.subscribe(),
++        basePreferences.incognitoMode.changes(),
++    ) { items, hidden, incognito ->
++        if (incognito) items else items?.filterNot { it.update.mangaId in hidden }
++    }
++
++    val state: StateFlow<State> = combine(
++        visibleUpdateItems,
+         selectedChapterIds,
+         queuedDownloadStates.pausedWhileUnsubscribed(),
+         dialog,
+diff --git a/domain/src/main/java/tachiyomi/domain/category/interactor/GetHiddenMangaIds.kt b/domain/src/main/java/tachiyomi/domain/category/interactor/GetHiddenMangaIds.kt
+new file mode 100644
+index 0000000..5c39894
+--- /dev/null
++++ b/domain/src/main/java/tachiyomi/domain/category/interactor/GetHiddenMangaIds.kt
+@@ -0,0 +1,27 @@
++package tachiyomi.domain.category.interactor
++
++import dev.zacsweers.metro.Inject
++import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
++import tachiyomi.domain.library.service.LibraryPreferences
++import tachiyomi.domain.manga.interactor.GetLibraryManga
++
++/** Manga that belong to at least one hidden category. */
++@Inject
++class GetHiddenMangaIds(
++    private val getLibraryManga: GetLibraryManga,
++    private val libraryPreferences: LibraryPreferences,
++) {
++    fun subscribe(): Flow<Set<Long>> {
++        return combine(
++            getLibraryManga.subscribe(),
++            libraryPreferences.hiddenCategories.changes(),
++        ) { library, hidden ->
++            library
++                .filter { item -> item.categories.any { it.toString() in hidden } }
++                .mapTo(HashSet<Long>()) { it.manga.id }
++        }
++            .distinctUntilChanged()
++    }
++}
+diff --git a/domain/src/main/java/tachiyomi/domain/library/service/LibraryPreferences.kt b/domain/src/main/java/tachiyomi/domain/library/service/LibraryPreferences.kt
+index eee7e2f..5618d3b 100644
+--- a/domain/src/main/java/tachiyomi/domain/library/service/LibraryPreferences.kt
++++ b/domain/src/main/java/tachiyomi/domain/library/service/LibraryPreferences.kt
+@@ -137,6 +137,11 @@ class LibraryPreferences(
+ 
+     val categorizedDisplaySettings: Preference<Boolean> = preferenceStore.getBoolean("categorized_display", false)
+ 
++    val hiddenCategories: Preference<Set<String>> = preferenceStore.getStringSet(
++        HIDDEN_CATEGORIES_PREF_KEY,
++        emptySet(),
++    )
++
+     val updateCategories: Preference<Set<String>> = preferenceStore.getStringSet(
+         LIBRARY_UPDATE_CATEGORIES_PREF_KEY,
+         emptySet(),
+@@ -249,7 +254,9 @@ class LibraryPreferences(
+         const val DEFAULT_CATEGORY_PREF_KEY = "default_category"
+         private const val LIBRARY_UPDATE_CATEGORIES_PREF_KEY = "library_update_categories"
+         private const val LIBRARY_UPDATE_CATEGORIES_EXCLUDE_PREF_KEY = "library_update_categories_exclude"
++        private const val HIDDEN_CATEGORIES_PREF_KEY = "hidden_categories"
+         val categoryPreferenceKeys = setOf(
++            HIDDEN_CATEGORIES_PREF_KEY,
+             DEFAULT_CATEGORY_PREF_KEY,
+             LIBRARY_UPDATE_CATEGORIES_PREF_KEY,
+             LIBRARY_UPDATE_CATEGORIES_EXCLUDE_PREF_KEY,
